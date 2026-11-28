@@ -1,0 +1,67 @@
+# Checks https://kokiiii.streamlit.app/ every 30 minutes with a real headless browser.
+# The run FAILS (and GitHub emails the repo owner) if the site is asleep, stuck on a loading/restoring screen, or errors.
+# This repo holds no application code and no data.
+name: watch
+on:
+  schedule:
+    - cron: "7,37 * * * *"
+  workflow_dispatch: {}
+permissions: {}
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Open the site and check it is really up
+        run: |
+          pip install --quiet playwright
+          playwright install --with-deps chromium
+          cat > check.py <<'PY'
+          import sys
+          from playwright.sync_api import sync_playwright
+          URL = "https://kokiiii.streamlit.app/"
+          def texts(pg):
+              out = []
+              for fr in pg.frames:
+                  try:
+                      out.append(fr.inner_text("body", timeout=3000))
+                  except Exception:
+                      pass
+              return "\n".join(out)
+          problem = None
+          with sync_playwright() as p:
+              b = p.chromium.launch()
+              pg = b.new_page()
+              try:
+                  pg.goto(URL, wait_until="domcontentloaded", timeout=90000)
+              except Exception as e:
+                  problem = "site did not load: " + type(e).__name__
+              if not problem:
+                  for i in range(12):
+                      pg.wait_for_timeout(5000)
+                      t = texts(pg)
+                      if "Operation Management System" in t and "Restoring" not in t and "Back in about" not in t:
+                          print("OK after", (i + 1) * 5, "s")
+                          break
+                      for fr in pg.frames:
+                          try:
+                              btn = fr.get_by_role("button", name="Yes, get this app back up!")
+                              if btn.count():
+                                  btn.first.click()
+                                  problem = "site was ASLEEP (wake-up button pressed)"
+                          except Exception:
+                              pass
+                      if problem:
+                          pg.wait_for_timeout(60000)
+                          break
+                  else:
+                      problem = "site is not showing the login/app after 60 s: " + t[:200].replace("\n", " ")
+              b.close()
+          if problem:
+              print("PROBLEM:", problem)
+              sys.exit(1)
+          PY
+          python check.py
